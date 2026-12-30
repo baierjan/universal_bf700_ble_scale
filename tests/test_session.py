@@ -28,11 +28,15 @@ ANN = Person("ann", 0x99, UserProfile("Ann", 165, date(1985, 1, 2), False, 2))
 NOW = int(datetime.now(UTC).timestamp())
 
 
-def record(weight_kg: float, *, imp=500, fat=215, water=550, muscle=420, bone=60, ts=NOW) -> bytes:
+def record(
+    weight_kg: float, *, imp=500, fat=215, water=550, muscle=420, bone=60, bmr=0, amr=0, ts=NOW
+) -> bytes:
     """22-byte record: ts, weight, imp, fat, water, muscle, bone, bmr, amr, bmi."""
-    return struct.pack(
-        ">IHHHHHH", ts, round(weight_kg / 0.05), imp, fat, water, muscle, bone
-    ) + bytes(6)
+    return (
+        struct.pack(">IHHHHHH", ts, round(weight_kg / 0.05), imp, fat, water, muscle, bone)
+        + struct.pack(">HH", bmr, amr)
+        + bytes(2)
+    )
 
 
 def frames_for_record(start: int, cmd: int, rec: bytes, uid: int | None = None):
@@ -280,6 +284,15 @@ async def test_stuck_12_80_placeholder_is_discarded():
 async def test_real_12_80_with_impedance_is_kept():
     m = decode_measurement(record(12.8, imp=600))
     assert m.is_valid
+
+
+def test_bmr_amr_decoding():
+    m = decode_measurement(record(80.0, bmr=1650, amr=2100))
+    assert (m.bmr_kcal, m.amr_kcal) == (1650, 2100)
+    m = decode_measurement(record(80.0))
+    assert (m.bmr_kcal, m.amr_kcal) == (None, None)
+    m = decode_measurement(record(80.0, bmr=1650)[:16])
+    assert (m.bmr_kcal, m.amr_kcal) == (None, None)
 
 
 async def test_silent_scale_raises():
