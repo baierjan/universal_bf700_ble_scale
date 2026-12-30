@@ -58,7 +58,15 @@ class FakeScale:
     """Minimal scale simulator speaking the E7 or F7 dialect."""
 
     def __init__(
-        self, start=0xE7, users=(), saved=(), live=None, speaks=None, unknown=(), reference=False
+        self,
+        start=0xE7,
+        users=(),
+        saved=(),
+        live=None,
+        speaks=None,
+        unknown=(),
+        reference=False,
+        saved_ack_status_first=False,
     ):
         self.start = start
         self.speaks = speaks or start
@@ -68,6 +76,7 @@ class FakeScale:
         self.push_live = False  # push them without being asked
         self.written: list[bytes] = []
         self.cb = None
+        self.saved_ack_status_first = saved_ack_status_first  # alt 0x41 ack layout
         self.unknown = list(unknown)  # (id, ts, raw_weight, impedance)
         self.reference = reference
         self.assigned = None
@@ -121,8 +130,10 @@ class FakeScale:
             self._send(bytes([s, 0xF0, 0x35, 0]))
         elif cmd == 0x41:
             # Hardware: ack byte 3 = total parts, 0x42 frames numbered 1..N globally.
+            # Optionally emit the transposed status-first ack some firmware may use.
             parts = [f for rec in self.saved for f in frames_for_record(s, 0x42, rec)]
-            self._send(bytes([s, 0xF0, 0x41, len(parts), 0]))
+            ack_tail = [0, len(parts)] if self.saved_ack_status_first else [len(parts), 0]
+            self._send(bytes([s, 0xF0, 0x41, *ack_tail]))
             self._send(*[f[:2] + bytes([len(parts), i + 1]) + f[4:] for i, f in enumerate(parts)])
         elif cmd == 0x43:
             self.saved.clear()
@@ -206,6 +217,18 @@ async def test_saved_measurement_then_deleted():
 async def test_multiple_saved_measurements_drained_and_deleted():
     # Hardware ack is f0 41 <total parts> 00, frames numbered globally (04, 01..04).
     scale = FakeScale(users=[(UID, "BOB", 1990)], saved=[record(70.0), record(71.0)])
+    result = await session(scale).run()
+    assert [m.weight_kg for m in result.measurements["bob"]] == [70.0, 71.0]
+    assert scale.saved == []
+
+
+async def test_saved_ack_status_first_layout_accepted():
+    # Tolerated variant: f0 41 00 <total parts> (status-first, cf. issue #1).
+    scale = FakeScale(
+        users=[(UID, "BOB", 1990)],
+        saved=[record(70.0), record(71.0)],
+        saved_ack_status_first=True,
+    )
     result = await session(scale).run()
     assert [m.weight_kg for m in result.measurements["bob"]] == [70.0, 71.0]
     assert scale.saved == []
